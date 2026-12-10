@@ -408,15 +408,24 @@ directory that disappears with the session.
   copy it when starting one
 - `targets/esp32-family.md` - Espressif ESP32 line, Xtensa and RISC-V: toolchain,
   flashing vs the debug link, breakpoint types, the bootloader erasing RAM
-  breakpoints, the two console ports, interrupt-numbering traps
+  breakpoints, the two console ports, interrupt-numbering traps; merging a
+  flash image with `idf.py merge-bin`; running IDF firmware under the esp-emu
+  emulator (a U-mode `ebreak` ended the run before v1.4.0, exit status 0 is not a pass,
+  pre-rev3 P4 images need `--rom` and `--efuse`)
 - `targets/esp32p4.md` - ESP32-P4 and its CLIC specifically; read the family
   file first
-- `targets/esp32s31.md` - ESP32-S31: a preview target in IDF 6.1 (`idf.py --preview set-target`),
-  two HP harts on the builtin cfg, gdb-detach resume verified, CLion + idf.py
-  sharing build/ through a `default` CMake preset
+- `targets/esp32s31.md` - ESP32-S31: a preview target in IDF 6.1 (`idf.py --preview set-target`;
+  not needed in 6.1.1), two HP harts on the builtin cfg, gdb-detach resume
+  verified, CLion + idf.py sharing build/ through a `default` CMake preset;
+  OpenOCD makes a U-mode `ebreak` halt (`dcsr` readings, and the
+  `configure -ebreak u exception` fix)
+- `targets/esp32c5.md` - ESP32-C5: standard CLIC CSRs, so S31 trap code runs
+  unchanged; console and flashing ports; U-mode under IDF's default PMP
 - `targets/esp32c6.md` - ESP32-C6: PLIC not CLIC, so the P4 file does not
   apply; resetting through USB-JTAG parks the chip in download mode, the
-  bridge takes reads but not bulk writes, flash offset is 0x0 not 0x2000
+  bridge takes reads but not bulk writes, flash offset is 0x0 not 0x2000;
+  under ESP-IDF, `mtvec` is vectored only and the stack guard must be paused
+  for a U-mode window
 - `targets/esp32-pico-d4-espprog.md` - ESP32-PICO-D4 over ESP-Prog: the FTDI
   channel pair and which one is the console, the core dump partition as an
   after-the-fact fault detector, driving a Unity test menu

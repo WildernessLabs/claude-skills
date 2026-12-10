@@ -93,6 +93,15 @@ The Tab5's v1.0 silicon takes `CONFIG_ESP32P4_SELECTS_REV_LESS_V3`:
    `mpil`" is not setting level 0, which invalidated three separate fix
    attempts before anyone noticed.
 
+Using the standard forms on this silicon is an illegal instruction in M-mode
+`(measured, IDF v6.1.1, Tab5, 2026-11-28)`: `csrrw t1, 0x347, t1` panics with
+`MTVAL 0x34731373`, and `csrr t1, 0xfb1` with `MTVAL 0xfb102373`. Code that
+works on the S31 or C5 has to pick the layout from
+`CONFIG_ESP32P4_SELECTS_REV_LESS_V3`. Raising the threshold for a U-mode window
+worked as `sw 0xff000000` to `0x20800008` followed by a read-back, as
+`ESP32-P4-Protected-Mode-Sample` does. Running such an image under esp-emu
+needs the revision 0 ROM and an eFuse image; see the family file.
+
 **The CLIC register block reads back as zero over the JTAG debug bus**
 (`0x20800000` config/info/threshold, `0x20801000` + n*4 per-source
 IP/IE/ATTR/CTL). It must be sampled by code running on the target. A GDB read

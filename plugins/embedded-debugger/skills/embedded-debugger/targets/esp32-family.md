@@ -53,6 +53,41 @@ OpenOCD session then fails every DMI transaction (`dmi_scan failed jtag scan`,
 `Failed DMI write`, `Unable to execute JTAG queue`) in a way that reads as a
 dead target. Restart OpenOCD after flashing.
 
+## Under OpenOCD, every `ebreak` halts, even in U-mode (RISC-V)
+
+Espressif's `target/esp_common.cfg` runs `configure -ebreak halt` on every
+RISC-V core, so with OpenOCD attached `dcsr.ebreakm/s/u` are set and an `ebreak`
+in any privilege mode halts the core instead of trapping. Code that executes
+`ebreak` on purpose and expects the exception behaves differently with and
+without the debugger. `configure -ebreak u exception` after `init` restores the
+U-mode trap and keeps M-mode halting, which IDF's panic reporting needs.
+`(measured on the S31, see esp32s31.md; assumed for the other RISC-V parts,
+which share the cfg)`
+
+## A single flash image: `idf.py merge-bin` (ESP-IDF)
+
+An emulator, or anything else that wants one file, needs the bootloader,
+partition table and app merged at their offsets. ESP-IDF does it itself
+`(measured, IDF v6.1.1, 2026-11-28)`:
+
+```bash
+idf.py merge-bin -o merged.bin --format raw [--pad-to-size 16MB]
+```
+
+- It **builds first** if anything is out of date, so the image cannot be older
+  than the sources. That is the reason to prefer it: a hand-run
+  `esptool merge-bin @flash_args` merged once and never re-run is stale after
+  the next rebuild, and once differed from a fresh build only in the app
+  descriptor (offset `0x100B1` in the merged file), which looks like a real
+  difference until you re-merge.
+- `-o` is **relative to the build directory**: `-o merged.bin` writes
+  `build/merged.bin`. With `-B dir`, it writes `dir/merged.bin`.
+- The output is byte-for-byte identical to
+  `cd build && python -m esptool --chip <chip> merge-bin --format raw -o merged.bin @flash_args`
+  for the same build.
+- Other options: `--format hex|uf2|raw`, `--flash-offset` (raw only),
+  `--md5-disable` (uf2 only). `idf.py merge-bin --help` lists them.
+
 ## Memory map and breakpoint types
 
 | Region | Breakpoint |
@@ -209,6 +244,12 @@ the duration. Three further traps, all `(measured, P4)`:
 that was put back before the trap. The upper bound is inclusive: `sp` equal to
 `SP_MAX` does not fire.
 
+**On the C6 the guard fired with no stack switch at all.** A U-mode window that
+never changed `sp` panicked with the same `0x1b` signature on return to M-mode,
+and pausing the monitor around the window in assembly fixed it. The same code
+did not fire on the S31, P4 or C5, whose windows ran with the CLIC threshold
+raised. See `esp32c6.md`. `(measured, IDF v6.1.1, 2026-11-28)`
+
 ## Interrupt source numbering: the SDK and the RTOS disagree (NuttX)
 
 **The ESP HAL and NuttX maintain different `*_INTR_SOURCE` numberings.**
@@ -251,6 +292,61 @@ as "running".
 Similarly, a board-local fault handler that spins is indistinguishable from the
 hang you are chasing unless it prints somewhere you are actually watching -
 `esp_rom_printf()` does **not** reach a UART0 console.
+
+## Running firmware under esp-emu (ESP-IDF)
+
+Espressif's `esp-emu` (<https://github.com/espressif/esp-emulator>) runs real
+IDF images for the C3, C5, C6, H2, P4, S3 and S31, and from v1.3.0 the original
+ESP32. Measured with v1.2.0 and v1.3.0 on macOS arm64, IDF v6.1.1, 2026-11-27/28,
+and v1.4.0 on 2026-12-05, on the S31, P4, C5 and C6. `esp-emu update` updates
+it in place.
+
+```bash
+idf.py merge-bin -o merged.bin --format raw
+esp-emu --chip <chip> --firmware build/merged.bin --elf build/<project>.elf \
+    --console uart0 --timeout 10s
+```
+
+- **It boots a merged image only** - see `idf.py merge-bin` above. `--elf`
+  gives symbolicated panics. `--console uart0` follows the UART0 console as
+  the boards here use it.
+- **A `--timeout` exits with status 0** `(measured)`, and `--help` says
+  `--exit-on <string>` does too. Do not read the exit status as a pass: check
+  the console for the line you expected.
+- **Use v1.4.0 or later for firmware that executes a U-mode `ebreak`.**
+  - v1.4.0 delivers it as silicon does: exception code 3 to the firmware's
+    `mtvec`, `mepc` at the `ebreak`. It logs
+    `[INFO  machine] EBREAK at PC=... on hart 0: breakpoint exception` with the
+    correct PC and carries on. `(measured, 2026-12-05, all four chips)`
+  - v1.2.0 and v1.3.0 ended the run instead, with
+    `[INFO  cli::run] EBREAK at PC=...` (PC 4 bytes past the `ebreak`, even a
+    2-byte `c.ebreak`) and exit status 0, with or without `--gdb`. A run that
+    stops there means an old esp-emu. `(measured)`
+  - An M-mode `ebreak` was not tried on any version.
+- **v1.4.0 prints `Panic intercept: 'abort' at ...`** (and `esp_system_abort`,
+  `esp_panic_handler`) during start-up. These announce hooks being installed,
+  not a panic. `(measured)`
+- **Other traps are modelled faithfully enough to test isolation code.** A U-mode
+  `ecall` and an illegal instruction reach the firmware's vector with the right
+  codes on all four chips, and an Sv32/PMP protected-mode kernel's privilege
+  and memory checks pass on both S31 cores (all 60 per core from v1.4.0). `mtval` matches silicon:
+  0 for `ecall` on the CLIC chips, the instruction itself on the C6.
+  `(measured)`
+- **Scheduling is not silicon's.** Unpinned tasks changed core about 4,600 times
+  in two seconds where the board shows single digits. Do not draw timing or
+  migration conclusions from it. `(measured, S31)`
+- **Pre-rev3 P4 images need that silicon's ROM and eFuses**, or the run stops at
+  load: `esp32p4 image built for silicon v0.1..v1.99 but the loaded ROM serves
+  v3.0..v3.99`. Pass `--rom ~/.espressif/tools/esp-rom-elfs/<date>/esp32p4_rev0_rom.elf`
+  and an eFuse image from the repo's `tools/make-efuse.py --chip esp32p4
+  --chip-rev 1.3 -o efuse.bin` (standard library only, writes only its output).
+  esp-emu **writes the eFuse file back on exit**, so treat it as state and copy
+  it rather than pointing at a checked-in file. Without these, the P4 is
+  emulated as revision v3.1. `(measured)`
+- U-mode trap handling on all four chips (CLIC, pre-rev3 CLIC, and the C6
+  without one) was tested with a small sample, the `Issue/` project in
+  ESP32-S31-Protected-Mode-Sample. It was deleted on 2026-12-05 once v1.4.0
+  fixed the bug, so the notes in the chip files are the record.
 
 ## Wrong turns, all avoidable by measuring first
 

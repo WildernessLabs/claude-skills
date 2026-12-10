@@ -105,8 +105,48 @@ including the C6, uses `0x0000`. Copying a P4 flash command and keeping
 harmless (the image just does not use the upper half); `-fs 8MB` on the
 `write_flash` corrects the header without a rebuild. `(measured)`
 
+## Under ESP-IDF `(measured, IDF v6.1.1, 2026-11-28, ESP32-C6 (QFN40) rev v0.0)`
+
+A second board, with a WCH "USB Single Serial" bridge (vendor `0x1a86`), used
+to run a U-mode trap test (the `Issue/` project in
+ESP32-S31-Protected-Mode-Sample, deleted 2026-12-05). Ports here: `/dev/cu.usbmodem2114401` is the
+built-in USB-Serial/JTAG, `/dev/cu.usbmodem57640485191` the bridge on UART0.
+`ioreg -r -c IOUSBHostDevice -l` names each one; the USB serial number of the
+JTAG interface is the chip's MAC. Everything in the bridge section above held
+on this board too: reads worked and both bulk-write errors recurred.
+
+- **`esptool` over USB-JTAG would not connect while the IDF app was running**
+  (`No serial data received`), whether the app was healthy or panic-looping.
+  Neither esptool's own reset nor entering download mode through the bridge's
+  DTR/RTS helped. **BOOT held, RESET pressed, BOOT released** did, every time.
+  Then flash with `--before no-reset --after no-reset` and boot it by pulsing
+  RTS on the bridge with DTR low (the recipe above).
+- **`mtvec` is vectored only.** Exceptions enter at the base and interrupt n at
+  base + 4n, with the base 256-byte aligned (IDF's `riscv/vectors_intc.S` says
+  so). A private vector installed in "direct" mode ran into the middle of the
+  handler on the first interrupt: the test printed its summary but none of its
+  results. A table of 32 `j handler` entries fixed it. Seen in esp-emu; direct
+  mode was not tried on the board.
+- **The hardware stack guard fired on a U-mode window that never touched `sp`.**
+  `Stack protection fault`, `MCAUSE 0x1b`, `MEPC` at the first instruction after
+  the `mret` back to M-mode. Pausing it in assembly fixed it:
+  `ESP_HW_STACK_GUARD_MONITOR_STOP_CPU0` before the `mret` to U-mode and
+  `..._START_CPU0` once the handler has restored `sp`. Use the `_CPU0` forms:
+  `_CUR_CORE` also refers to core-1 registers the C6 does not have. Why it fires
+  was not measured; this window ran with interrupts unmasked, unlike the CLIC
+  chips' windows, which never fired.
+- **`mtval` holds the instruction** for `ecall` (`0x00000073`) and `ebreak`
+  (`0x00100073`); the CLIC chips report 0.
+- The IDF bootloader is at **0x0**, as under NuttX.
+
 ## Wrong turns
 
+0. **Flashed through the bridge without reading this file.** Its bulk-write
+   failure is documented above, and it recurred. Worse, a `write-flash` that
+   fails at `seq 0` has already erased the start of flash, so the board was left
+   with no bootloader, in a `TG0_WDT_HPSYS` reset loop. Recovery: BOOT+RESET,
+   then flash over USB-JTAG with `--before no-reset`. Stop at the first
+   corrupted-data error from the bridge; do not send it a write.
 1. **Blamed the board for being stuck in download mode.** Asked the user to
    check the BOOT button and swap cables, when the cause was my own reset
    method -- I was resetting through the interface whose reset *means* "enter
