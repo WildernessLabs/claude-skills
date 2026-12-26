@@ -1160,6 +1160,15 @@ It needs the bench web server on port 8080 and
 - The full soak (all scenarios, about 63 minutes) also fails `soak.block` in
   both windows (Meadow.OS #955, known) and skips `gpio` without a PB8-PC2 jumper.
 
+### A new worktree has no `meadow_assemblies` `(measured, 2026-12-26)`
+
+`build.sh` does not create them. Run `./build-managed-assemblies.sh` in the
+worktree before publishing an app against it. If the folder is missing, a publish
+that injects them (`-p:MeadowAssembliesPath=...`) gives no error and ships
+Microsoft's own libraries. The board then resets in a loop: `Meadow successfully
+started MONO` every few seconds and no app output. Check the published folder:
+a trimmed SoakTests has 67 assemblies, the bad one had 191.
+
 ### Testing the .NET 11 branch, `Net11Trial` `(measured, 2026-12-26)`
 
 `Net11Trial` exists in both Meadow.OS and the runtime, and the two go together.
@@ -1243,6 +1252,27 @@ CLI's `<serial>1`. Without `--nsh`, that port carries the syslog instead; see
 - **Reading `ip=255.255.255.255`** at app start, when WiFi was already
   connected, means the IP was read before it was filled in. nettest, which
   connects itself, reports the right address.
+
+#### Tracing "Unknown socket error" `(measured + repo, 2026-12-26)`
+
+.NET shows this for any errno it has no `SocketError` for (`ENOMEM` is one), and
+for **any** failure of the `getsockopt(SO_ERROR)` that completes a non-blocking
+connect, whatever the errno (`TryCompleteConnect()`, `SocketPal.Unix.cs`).
+
+- **Account for every error before guessing.** Compare the app's error counts
+  with the `SOCKDIAG`/`CONNDIAG` lines: `ret=65578` is `ENOBUFS`
+  (`NoBufferSpaceAvailable`), `ret=65577` is `TooManyOpenSockets`, and
+  `ret=65562 errno=115` is a normal connect in progress. In four runs of the
+  `sockets` soak the `NoBufferSpaceAvailable` counts matched exactly. An error
+  with no line of its own came from a later call, such as `getsockopt`.
+- **A full ESP32 worker pool** (5 workers) answers the socket calls with
+  `ENOBUFS` since Meadow-ESP32 #645. Meadow.OS #956 has the history. The
+  `SO_ERROR` path is the likely cause of the case seen on 2026-12-26 (1 in 110
+  refused connects); this is inferred, it has not been caught in the act.
+- **A refused poll** is answered only after the pool's 5 s wait. NuttX then sets
+  `POLLERR` on the socket for any poll setup error, so a busy ESP32 can look
+  like a socket fault `(repo)`. It carries `ENOBUFS` since Meadow-ESP32 #697;
+  before that, a stale errno.
 
 ### The ESP32 never joins WiFi: `NO_AP_FOUND` and the country code `(measured, 2026-10-20; cause per the user)`
 
