@@ -9,7 +9,8 @@ decode it.
 > board on 2026-09-24, built with
 > `build.sh --build --debug=wifi,messages,system --tracemessages --fullclean`
 > (app `2.5.7.364`, ESP-IDF v5.5.3). `(inferred)` = neither. Check it the first
-> time it matters.
+> time it matters. Meadow-ESP32 is now built with ESP-IDF 6.1.1 (2026-12-26);
+> these captures have not been repeated with it.
 >
 > Numeric values come from `components/F7Services/Messaging/SharedEnums.hpp`.
 > If they look wrong, re-read that file. Do not trust this table over the

@@ -8,6 +8,10 @@ Provenance: measured 2026-09-14 on the Meadow-ESP32 `test/` build (ESP-IDF
 v5.5.3, branch `Fix/Issue387`, app `2.5.5.0-120-g4ae55178`), macOS 25.6.
 OpenOCD v0.12.0-esp32-20251215, xtensa-esp32-elf-gdb 16.3.
 
+Meadow-ESP32 is now built with ESP-IDF 6.1.1 (checked 2026-12-26) and flashed
+with OpenOCD v0.12.0-esp32-20260831. The readings below have not been repeated
+with those versions.
+
 ---
 
 ## Connection `(measured)`

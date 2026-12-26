@@ -1139,6 +1139,42 @@ A drop from 733, or a crash with no `END` line, is a runtime regression worth
 bisecting. The last `Running '<test>' ...` line in the log names the test that
 took the runtime down.
 
+### The quick network soak `(measured, 2026-12-24 and 2026-12-26)`
+
+`tests/managed/SoakTests` with two scenarios and one window takes about 12
+minutes on the board. The settings are compiled into the app, so set them when
+it is published, not when it runs:
+
+```bash
+MEADOW_SOAK_SCENARIOS=http,sockets MEADOW_SOAK_WINDOWS=1 MEADOW_SOAK_WINDOW_S=300 \
+python3 tools/testrunner/testrunner.py --manifest tests/managed/soak.yaml
+```
+
+It needs the bench web server on port 8080 and
+`tests/managed/EspcpTests/idle_server.py` on port 8081. A normal run:
+
+- `http`: about 108 requests and 9 HTTPS requests, `fail=0`.
+- `sockets`: 9 to 13 bursts of 24 connects. About 100 to 130 connects fail **by
+  design**, with `NoBufferSpaceAvailable`, `TooManyOpenSockets` or
+  `OperationCanceledException`. Only `unknown` above 0 is a failure.
+- The full soak (all scenarios, about 63 minutes) also fails `soak.block` in
+  both windows (Meadow.OS #955, known) and skips `gpio` without a PB8-PC2 jumper.
+
+### Testing the .NET 11 branch, `Net11Trial` `(measured, 2026-12-26)`
+
+`Net11Trial` exists in both Meadow.OS and the runtime, and the two go together.
+Until the runtime side is merged, always build it with both variables, or the
+build scripts switch the runtime to `meadow-3.0`:
+
+```bash
+MEADOW_RUNTIME_DIR=<runtime Net11Trial worktree> MEADOW_RUNTIME_NO_SYNC=1 ./build.sh --clean --force
+```
+
+- `nuttx/build-info.json` records the runtime commit that was built. Check it.
+- Publish test apps against that build's own `meadow_assemblies`. An app
+  published for the other runtime has the wrong `System.Private.CoreLib.dll`.
+- MiniTests gives the same 733/2/1 as the current runtime.
+
 ### Thread names, `ps` and finding an unnamed thread `(measured, 2026-10-18)`
 
 Build with `./build.sh --nsh --dualcdc`. NSH, with procfs and therefore `ps`,
@@ -1784,7 +1820,7 @@ a stale ELF puts every hook at the wrong address.
 ```bash
 cd OS/Meadow.OS.Emulator
 # Meadow.OS (Rebase)
-MEADOW_EMULATOR_OS_DIR=../Rebase MEADOW_RUNTIME_DIR=../runtime MEADOW_RUNTIME_ALLOW_UNPINNED=1 \
+MEADOW_EMULATOR_OS_DIR=../Rebase MEADOW_RUNTIME_DIR=../runtime MEADOW_RUNTIME_NO_SYNC=1 \
   ./build-meadow.os-emulated.sh --config configs/meadow-os.yaml [--clean]
 # Legacy meadow-3.0
 MEADOW_RUNTIME_NO_SYNC=1 ./build-meadow.os-emulated.sh --config configs/legacy-ccm.yaml [--clean]
@@ -1793,15 +1829,23 @@ MEADOW_RUNTIME_NO_SYNC=1 ./build-meadow.os-emulated.sh --config configs/legacy-c
 - **The `OS/runtime` branch has to match the OS.** Legacy's `build.sh` and
   `build-mono.sh` hard-code `../runtime`, which must be on `meadow-3.0`
   (needs eb92c4cb0eb: thread ID not cached in TLS, since Legacy NuttX has no
-  `__aeabi_read_tp`). Meadow.OS builds and app deploys want `MergeManagedCode`.
-  Building Legacy on `MergeManagedCode` fails with `mono-os-semaphore.h` errno
-  lvalue errors -- that is the wrong branch, not a code bug.
+  `__aeabi_read_tp`). Meadow.OS builds and app deploys also use `meadow-3.0`
+  since 2026-12-25 (Meadow.OS #1007, runtime #9, which merged
+  `MergeManagedCode` into it). Before that, building Legacy on
+  `MergeManagedCode` failed with `mono-os-semaphore.h` errno lvalue errors.
+  Legacy has not been rebuilt against the merged `meadow-3.0` (not checked).
+- **Meadow.OS has no runtime commit pin any more.** Its build scripts fetch and
+  switch the runtime checkout to the head of `meadow-3.0`. Set
+  `MEADOW_RUNTIME_NO_SYNC=1` to build the checkout as it is; it replaces
+  `MEADOW_RUNTIME_ALLOW_UNPINNED`, which is now ignored, so a command that still
+  uses the old name can switch a clean checkout to another branch.
 - `MEADOW_RUNTIME_NO_SYNC=1` stops `build-mono.sh` switching the runtime branch
   for you. `build-mono.sh` only rebuilds Mono with `--force`.
 - Add `--clean` after a normal (non-emulator) OS build, or any config change, on
   top of existing objects. The wrapper passes it to the OS `build.sh`.
 - PATH needs the emulator's `tools/` and, for Legacy, `toolchain/macos`
-  (`ld.lld`). GCC 15.3 is the user's chosen compiler.
+  (`ld.lld`). The compiler is GCC 16.2 (Arm GNU Toolchain
+  16.2.Rel1; Meadow.OS #1000, 2026-12-22).
 - The wrapper stops on a missing or invalid config. It used to carry on
   regardless.
 
