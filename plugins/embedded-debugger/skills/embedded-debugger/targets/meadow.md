@@ -1010,8 +1010,14 @@ when it is not on `PATH`.) `./flash.sh --includeruntime` does not do this with t
 CLI: it runs `meadow mono update rt`, which that CLI no longer has, and prints the
 help text and `error` `(measured, 2026-10-20)`. Use the command above.
 
-**Reset the board after writing the runtime or the ESP32, before reading
-versions** `(measured, 2026-10-15; confirmed by the user)`. The OS reads the
+**The runtime version refreshes after a runtime write, without a reset, from
+Meadow.OS PR #1013 (merged 2026-12-28)** `(measured, 2026-12-28)`: writing a
+3.0.0.15 and then a 3.0.0.18 runtime changed the `Runtime:` line of `device info`
+each time, with the same USB session ID throughout. #1013 did not change how the
+ESP32 version is read, so still reset after writing the ESP32.
+
+**On an OS build before #1013, reset the board after writing the runtime too,
+before reading versions** `(measured, 2026-10-15; confirmed by the user)`. That OS reads the
 runtime version from the signature block at QSPI offset 0
 (`hcom_nx_config_refresh_mono_version`) and the coprocessor version from the
 ESP32 at boot, and caches both. After `firmware write runtime`, `device info`
@@ -1541,6 +1547,16 @@ its exact version with those files and the locally built assemblies
   system. Do not hand-deploy untrimmed framework DLLs.
 - Mixing trimmed and untrimmed assemblies on the board is unsafe; when
   deploying by hand, delete DLLs that are not in the new set (as the CLI does).
+- **To swap one changed DLL, take it from a linked publish, never from a plain
+  `dotnet build`** `(measured, 2026-12-28)`. A plain `Meadow.F7.dll` on a deployed
+  app gave `The type initializer for 'Meadow.Devices.UPD' threw an exception`, then
+  `running hardware is Unknown`, which looks like an OS or driver fault. The linked
+  copy refers to `System.Private.CoreLib` directly; the plain one refers to
+  assemblies such as `System.Runtime`, which are trimmed on the board. Publish the
+  same app with the changed source as the 3.x CLI does (above), and check that the
+  framework DLLs in the output are byte-identical to the deployed app's. Then
+  disable the runtime, back up the board's DLL with `meadow file read`, write the
+  new one, read it back and compare, and enable the runtime.
 
 ### App-level traps
 
