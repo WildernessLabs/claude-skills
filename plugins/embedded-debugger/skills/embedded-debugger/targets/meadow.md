@@ -1167,22 +1167,43 @@ worktree before publishing an app against it. If the folder is missing, a publis
 that injects them (`-p:MeadowAssembliesPath=...`) gives no error and ships
 Microsoft's own libraries. The board then resets in a loop: `Meadow successfully
 started MONO` every few seconds and no app output. Check the published folder:
-a trimmed SoakTests has 67 assemblies, the bad one had 191.
+a trimmed SoakTests has 66 or 67 assemblies, the bad one had 191.
 
-### Testing the .NET 11 branch, `Net11Trial` `(measured, 2026-12-26)`
+### The runtime version, and moving an old checkout to it `(measured, 2026-12-26)`
 
-`Net11Trial` exists in both Meadow.OS and the runtime, and the two go together.
-Until the runtime side is merged, always build it with both variables, or the
-build scripts switch the runtime to `meadow-3.0`:
+The released .NET 11 was merged on 2026-12-26 (runtime #10 into `meadow-3.0`,
+Meadow.OS #1012 into `main`); before that the runtime was .NET 11 preview 3.
+The OS and runtime changes go together, so an OS checkout from before the merge
+does not match the current head of `meadow-3.0`, which its build scripts fetch.
 
-```bash
-MEADOW_RUNTIME_DIR=<runtime Net11Trial worktree> MEADOW_RUNTIME_NO_SYNC=1 ./build.sh --clean --force
-```
-
-- `nuttx/build-info.json` records the runtime commit that was built. Check it.
-- Publish test apps against that build's own `meadow_assemblies`. An app
+- `nuttx/build-info.json` records the runtime commit of an OS build and
+  `meadow_assemblies/build-info.txt` that of the assemblies. The two must match.
+- After crossing the merge, use `./build.sh --clean --force`, run
+  `./build-managed-assemblies.sh --clean`, and republish every test app. An app
   published for the other runtime has the wrong `System.Private.CoreLib.dll`.
-- MiniTests gives the same 733/2/1 as the current runtime.
+- To build a runtime branch, or an old pair, set
+  `MEADOW_RUNTIME_DIR=<runtime worktree> MEADOW_RUNTIME_NO_SYNC=1`; otherwise the
+  scripts switch the runtime to `meadow-3.0`.
+- `build.sh` and `build-managed-assemblies.sh` can run at the same time (3 and 9
+  minutes), but only with the runtime already up to date and
+  `MEADOW_RUNTIME_NO_SYNC=1`, so that they do not both move the checkout.
+- Results of the merged `main` (3.0.0.18) on a board, to compare with: MiniTests
+  733/2/1, the same as on preview 3; EspcpTests 9/9; the full soak fails only
+  `soak.block` w01 and w02 (Meadow.OS #955).
+
+### The managed assemblies depend on the machine that builds them `(measured, 2026-12-26)`
+
+`build-managed-assemblies.sh` starts from the shared framework of the host's
+SDK, then rebuilds a list of assemblies for Linux. So a Mac and the Linux CI can
+give different results from the same commit. Both of these failed only in CI:
+
+- **"No shared framework under .../.dotnet"**: the runtime's build used an SDK of
+  the right version from the `PATH` and left `.dotnet` empty. The script now sets
+  `DOTNET_INSTALL_DIR`.
+- **"Built with runtime async, which Mono does not support"**: the Linux
+  `System.IO.FileSystem.Watcher` uses it, the macOS one does not. Add the named
+  assembly to `LINUX_BUILDS`. To check for more without waiting for CI, search
+  the DLLs of the `dotnet-runtime-<version>-linux-x64` archive for `AsyncHelpers`.
 
 ### Thread names, `ps` and finding an unnamed thread `(measured, 2026-10-18)`
 
@@ -1262,13 +1283,20 @@ connect, whatever the errno (`TryCompleteConnect()`, `SocketPal.Unix.cs`).
 - **Account for every error before guessing.** Compare the app's error counts
   with the `SOCKDIAG`/`CONNDIAG` lines: `ret=65578` is `ENOBUFS`
   (`NoBufferSpaceAvailable`), `ret=65577` is `TooManyOpenSockets`, and
-  `ret=65562 errno=115` is a normal connect in progress. In four runs of the
-  `sockets` soak the `NoBufferSpaceAvailable` counts matched exactly. An error
-  with no line of its own came from a later call, such as `getsockopt`.
+  `ret=65562 errno=115` is a normal connect in progress. An error with no line of its
+  own came from another call, such as `getsockopt`, **or its line was lost**.
+- **A count that is off by one is not proof.** In an hour of the `sockets` soak
+  (12 windows, 1412 failed connects) the app reported 1178
+  `NoBufferSpaceAvailable` and the log had 1177. That looked like the `SO_ERROR`
+  path at last, but one socket had a `SOCKDIAG` line and no `CONNDIAG` line, so
+  its connect was never seen to start. Pair every `SOCKDIAG ... fd=N` with the
+  next `CONNDIAG fd=N` before drawing a conclusion: the `SO_ERROR` path needs a
+  connect logged as `ret=65562` first.
 - **A full ESP32 worker pool** (5 workers) answers the socket calls with
   `ENOBUFS` since Meadow-ESP32 #645. Meadow.OS #956 has the history. The
   `SO_ERROR` path is the likely cause of the case seen on 2026-12-26 (1 in 110
   refused connects); this is inferred, it has not been caught in the act.
+  Meadow.OS #1011 now reports a refused `SO_ERROR` request as `ENOBUFS`.
 - **A refused poll** is answered only after the pool's 5 s wait. NuttX then sets
   `POLLERR` on the socket for any poll setup error, so a busy ESP32 can look
   like a socket fault `(repo)`. It carries `ENOBUFS` since Meadow-ESP32 #697;
@@ -1503,6 +1531,10 @@ its exact version with those files and the locally built assemblies
   `meadow.log`, `meadow.error`, `unittest.config.yaml`, the staged
   `Meadow.OS.Runtime.bin` (harmless: the runtime is in its own QSPI partition)
   and `dns.conf` (harmless: the OS recreates it on reset, per the maintainer).
+- **`meadow.config.yaml` can survive the deploy** `(measured, 2026-12-03)`,
+  against the rule above: an app without one ran with the test runner's file and
+  its `--interp`. ProjectLab_Demo has none in its project, so add one to its
+  publish folder, and check `Mono options:` in the boot log.
 - Unchanged files are skipped by CRC, so a redeploy only sends what changed.
 - Size: a trimmed Blinky is 67 DLLs / 7.6 MB (CoreLib trimmed to 2.6 MB); the
   untrimmed reference closure was 113 files / 61 MB, more than the ~61 MB file
